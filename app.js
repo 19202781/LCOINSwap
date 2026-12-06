@@ -83,9 +83,9 @@ async function loadBalance() {
     const balance = await connection.getBalance(publicKey);
     solBalance = balance / 1e9;
     $('balance').textContent = solBalance.toFixed(4) + ' SOL';
-  } catch { 
+  } catch {
     solBalance = 0;
-    $('balance').textContent = 'Saldo no disponible'; 
+    $('balance').textContent = 'Saldo no disponible';
   }
   try {
     const tokenAccounts = await connection.getParsedTokenAccountsByOwner(publicKey, { mint: new PublicKey(LCN_MINT) });
@@ -135,11 +135,13 @@ async function updateQuote() {
     const amountLamports = Math.floor(amount * 1e9);
     if (!Number.isSafeInteger(amountLamports) || amountLamports < 1) throw new Error('Introduce una cantidad válida de SOL.');
     const url = new URL('https://lite-api.jup.ag/swap/v1/quote');
-    url.search = new URLSearchParams({ inputMint: SOL_MINT, outputMint: LCN_MINT, amount: String(amountLamports), slippageBps: '100' });
+    url.search = new URLSearchParams({ inputMint: SOL_MINT, outputMint: LCN_MINT, amount: String(amountLamports), slippageBps: '100', excludeDexes: 'Pump.fun,Pump.fun AMM' });
     const response = await fetch(url);
     if (!response.ok) throw new Error('Jupiter no pudo encontrar una ruta para esta operación.');
     const quote = await response.json();
     if (!quote.outAmount) throw new Error('No hay una ruta disponible para esta cantidad.');
+    const hasPumpfunRoute = (quote.routePlan || []).some(({ swapInfo }) => swapInfo?.label?.toLowerCase().includes('pump.fun'));
+    if (hasPumpfunRoute) throw new Error('La cotización de Jupiter incluye una ruta de Pump.fun y se ha rechazado.');
     latestQuote = quote;
     $('outputAmount').textContent = (Number(quote.outAmount) / 10 ** decimalsOut).toLocaleString('es-ES', { maximumFractionDigits: 6 });
     $('quoteMessage').textContent = 'Cotización estimada · puede variar';
@@ -158,7 +160,7 @@ swapButton.addEventListener('click', async () => {
   if (!publicKey) return;
 
   const solInput = Number(amountInput.value);
-  
+
   // VALIDACIÓN DE SALDO Y MARGEN PARA COMISIONES
   if (!Number.isFinite(solInput) || solInput <= 0) { showError('Introduce una cantidad válida de SOL.'); return; }
   if (solInput > solBalance) { showError('Saldo insuficiente. Tu saldo disponible es ' + solBalance.toFixed(4) + ' SOL.'); return; }
