@@ -3,6 +3,8 @@ import { Connection, PublicKey, VersionedTransaction } from 'https://esm.sh/@sol
 
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const RPC = 'https://solana-rpc.publicnode.com';
+const PUMPPORTAL_TRADE_API = 'https://pumpportal.fun/api/trade-local';
+const PUMPPORTAL_ACTIVITY_API = 'https://pumpportal.fun/api/data/coins';
 const connection = new Connection(RPC, 'confirmed');
 const $ = (id) => document.getElementById(id);
 const amountInput = $('amount');
@@ -51,6 +53,16 @@ function isConnected() { return Boolean(publicKey); }
 function getProvider() { return window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null); }
 function shortAddress(value) { return value.slice(0, 4) + '…' + value.slice(-4); }
 
+async function getPumpfunTokenStatus() {
+  const url = new URL(PUMPPORTAL_ACTIVITY_API);
+  url.searchParams.set('mint', LCN_MINT);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('No se pudo consultar el estado de Pump.fun.');
+  const data = await response.json();
+  const token = Array.isArray(data) ? data[0] : data;
+  return token ? token.complete === true : false;
+}
+
 walletButton.addEventListener('click', async () => {
   clearError();
   if (publicKey) {
@@ -70,7 +82,6 @@ walletButton.addEventListener('click', async () => {
     publicKey = response.publicKey;
     walletLabel.textContent = shortAddress(publicKey.toString());
     networkLabel.textContent = 'Solana';
-    routeLabel.textContent = 'Ruta Jupiter';
     await loadBalance();
     refreshButton();
     updateQuote();
@@ -120,6 +131,20 @@ async function loadDecimals() {
   return decimals;
 }
 
+async function getPumpfunQuote(amountLamports) {
+  const decimalsOut = await loadDecimals();
+  const response = await fetch(`https://pump.fun/coin/${LCN_MINT}`);
+  if (!response.ok) throw new Error('Pump.fun no pudo verificar la curva de LCN.');
+
+  return {
+    provider: 'pumpfun',
+    inputMint: SOL_MINT,
+    outputMint: LCN_MINT,
+    amount: String(amountLamports),
+    decimalsOut
+  };
+}
+
 async function updateQuote() {
   if (!mintConfigured) return;
   const amount = Number(amountInput.value);
@@ -134,22 +159,38 @@ async function updateQuote() {
     const decimalsOut = await loadDecimals();
     const amountLamports = Math.floor(amount * 1e9);
     if (!Number.isSafeInteger(amountLamports) || amountLamports < 1) throw new Error('Introduce una cantidad válida de SOL.');
+
+    let graduated;
+    try {
+      graduated = await getPumpfunTokenStatus();
+    } catch {
+      graduated = false;
+    }
+
+    if (!graduated) {
+      latestQuote = await getPumpfunQuote(amountLamports);
+      routeLabel.textContent = 'Ruta Pump.fun';
+      $('outputAmount').textContent = 'Consulta Pump.fun';
+      $('quoteMessage').textContent = 'Ruta Pump.fun disponible';
+      refreshButton();
+      return;
+    }
+
+    routeLabel.textContent = 'Ruta Jupiter';
     const url = new URL('https://lite-api.jup.ag/swap/v1/quote');
-    url.search = new URLSearchParams({ inputMint: SOL_MINT, outputMint: LCN_MINT, amount: String(amountLamports), slippageBps: '100', excludeDexes: 'Pump.fun,Pump.fun AMM' });
+    url.search = new URLSearchParams({ inputMint: SOL_MINT, outputMint: LCN_MINT, amount: String(amountLamports), slippageBps: '100' });
     const response = await fetch(url);
     if (!response.ok) throw new Error('Jupiter no pudo encontrar una ruta para esta operación.');
     const quote = await response.json();
     if (!quote.outAmount) throw new Error('No hay una ruta disponible para esta cantidad.');
-    const hasPumpfunRoute = (quote.routePlan || []).some(({ swapInfo }) => swapInfo?.label?.toLowerCase().includes('pump.fun'));
-    if (hasPumpfunRoute) throw new Error('La cotización de Jupiter incluye una ruta de Pump.fun y se ha rechazado.');
-    latestQuote = quote;
+    latestQuote = { ...quote, provider: 'jupiter' };
     $('outputAmount').textContent = (Number(quote.outAmount) / 10 ** decimalsOut).toLocaleString('es-ES', { maximumFractionDigits: 6 });
     $('quoteMessage').textContent = 'Cotización estimada · puede variar';
     refreshButton();
   } catch (error) {
     latestQuote = null;
     $('quoteMessage').textContent = 'No se pudo obtener cotización';
-    showError(error?.message || 'Error al consultar Jupiter.');
+    showError(error?.message || 'Error al consultar la ruta.');
     refreshButton();
   }
 }
@@ -161,7 +202,6 @@ swapButton.addEventListener('click', async () => {
 
   const solInput = Number(amountInput.value);
 
-  // VALIDACIÓN DE SALDO Y MARGEN PARA COMISIONES
   if (!Number.isFinite(solInput) || solInput <= 0) { showError('Introduce una cantidad válida de SOL.'); return; }
   if (solInput > solBalance) { showError('Saldo insuficiente. Tu saldo disponible es ' + solBalance.toFixed(4) + ' SOL.'); return; }
   if (solInput > solBalance - 0.001) { showError('Saldo insuficiente para cubrir las comisiones de red. Deja un margen de al menos 0.001 SOL.'); return; }
@@ -169,12 +209,46 @@ swapButton.addEventListener('click', async () => {
   swapButton.disabled = true;
   buttonText.textContent = 'Preparando operación…';
   try {
+    let payload;
+
+    if (latestQuote.provider === 'pumpfun') {
+      const amountSol = solInput;
+      const response = await fetch(PUMPPORTAL_TRADE_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicKey: publicKey.toString(),
+          action: 'buy',
+          mint: LCN_MINT,
+          denominatedInSol: 'true',
+          amount: amountSol,
+          slippage: 1,
+          priorityFee: 0.0005,
+          pool: 'pump'
+        })
+      });
+      if (!response.ok) throw new Error('PumpPortal no pudo preparar el intercambio.');
+      payload = await response.arrayBuffer();
+      const transaction = VersionedTransaction.deserialize(new Uint8Array(payload));
+      const signed = await provider.signTransaction(transaction);
+      buttonText.textContent = 'Enviando a Solana…';
+      const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 2, skipPreflight: false });
+      await connection.confirmTransaction(signature, 'confirmed');
+      $('quoteMessage').textContent = 'Intercambio confirmado';
+      showSuccess('La operación por Pump.fun se confirmó en Solana.', signature);
+      await loadBalance();
+      latestQuote = null;
+      $('outputAmount').textContent = '0.00';
+      amountInput.value = '';
+      return;
+    }
+
     const response = await fetch('https://lite-api.jup.ag/swap/v1/swap', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ quoteResponse: latestQuote, userPublicKey: publicKey.toString(), wrapAndUnwrapSol: true })
     });
     if (!response.ok) throw new Error('Jupiter no pudo preparar el intercambio.');
-    const payload = await response.json();
+    payload = await response.json();
     const transaction = VersionedTransaction.deserialize(Uint8Array.from(atob(payload.swapTransaction), c => c.charCodeAt(0)));
     const signed = await provider.signTransaction(transaction);
     buttonText.textContent = 'Enviando a Solana…';
