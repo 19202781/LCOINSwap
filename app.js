@@ -1,5 +1,5 @@
 import { LCN_MINT } from './config.js';
-import { Connection, PublicKey, VersionedTransaction } from 'https://esm.sh/@solana/web3.js@1.98.0';
+import { Connection, PublicKey, Transaction, VersionedTransaction } from 'https://esm.sh/@solana/web3.js@1.98.0';
 
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const RPC = 'https://solana-rpc.publicnode.com';
@@ -212,7 +212,6 @@ swapButton.addEventListener('click', async () => {
     let payload;
 
     if (latestQuote.provider === 'pumpfun') {
-      const amountSol = solInput;
       const response = await fetch(PUMPPORTAL_TRADE_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -221,19 +220,53 @@ swapButton.addEventListener('click', async () => {
           action: 'buy',
           mint: LCN_MINT,
           denominatedInSol: 'true',
-          amount: amountSol,
+          amount: solInput,
           slippage: 1,
           priorityFee: 0.0005,
           pool: 'pump'
         })
       });
-      if (!response.ok) throw new Error('PumpPortal no pudo preparar el intercambio.');
-      payload = await response.arrayBuffer();
-      const transaction = VersionedTransaction.deserialize(new Uint8Array(payload));
-      const signed = await provider.signTransaction(transaction);
-      buttonText.textContent = 'Enviando a Solana…';
-      const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 2, skipPreflight: false });
-      await connection.confirmTransaction(signature, 'confirmed');
+      if (!response.ok) {
+        const detail = (await response.text()).trim();
+        throw new Error(detail || `PumpPortal no pudo construir la transacción (HTTP ${response.status}).`);
+      }
+
+      const transactionBytes = new Uint8Array(await response.arrayBuffer());
+      if (!transactionBytes.length) throw new Error('PumpPortal devolvió una transacción vacía.');
+      let transaction;
+      try {
+        transaction = VersionedTransaction.deserialize(transactionBytes);
+      } catch {
+        try {
+          transaction = Transaction.from(transactionBytes);
+        } catch {
+          throw new Error('PumpPortal devolvió datos que no son una transacción Solana válida.');
+        }
+      }
+
+      buttonText.textContent = 'Firma la operación en tu wallet…';
+      let signature;
+      if (typeof provider.signAndSendTransaction === 'function') {
+        const result = await provider.signAndSendTransaction(transaction, {
+          preflightCommitment: 'confirmed',
+          skipPreflight: false,
+          maxRetries: 3
+        });
+        signature = typeof result === 'string' ? result : result?.signature;
+      } else {
+        const signed = await provider.signTransaction(transaction);
+        buttonText.textContent = 'Enviando a Solana…';
+        signature = await connection.sendRawTransaction(signed.serialize(), {
+          maxRetries: 3,
+          skipPreflight: false,
+          preflightCommitment: 'confirmed'
+        });
+      }
+      if (!signature) throw new Error('La wallet no devolvió la firma de la transacción.');
+
+      buttonText.textContent = 'Confirmando en Solana…';
+      const confirmation = await connection.confirmTransaction(signature, 'confirmed');
+      if (confirmation.value.err) throw new Error('La transacción fue rechazada por Solana: ' + JSON.stringify(confirmation.value.err));
       $('quoteMessage').textContent = 'Intercambio confirmado';
       showSuccess('La operación por Pump.fun se confirmó en Solana.', signature);
       await loadBalance();
