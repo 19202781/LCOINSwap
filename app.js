@@ -3,17 +3,15 @@ import { Connection, PublicKey, VersionedTransaction } from 'https://esm.sh/@sol
 
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const RPC = 'https://solana-rpc.publicnode.com';
+const COMMITMENT = 'confirmed';
 const PUMPPORTAL_TRADE_API = 'https://pumpportal.fun/api/trade-local';
 const PUMPPORTAL_ACTIVITY_API = 'https://pumpportal.fun/api/data/coins';
-const COMMITMENT = 'confirmed';
 const connection = new Connection(RPC, COMMITMENT);
 const $ = (id) => document.getElementById(id);
 const amountInput = $('amount');
 const walletButton = $('walletButton');
 const walletLabel = $('walletLabel');
-const networkPill = $('networkPill');
 const networkLabel = $('networkLabel');
-const routeTag = document.querySelector('.route-tag');
 const routeLabel = $('routeLabel');
 const tokenBalanceLabel = $('demoTokenBalance');
 const swapButton = $('swapButton');
@@ -31,6 +29,8 @@ let solBalance = 0;
 let debounce;
 let latestQuote = null;
 let decimals = null;
+let swapInProgress = false;
+let quoteRequestId = 0;
 
 if (mintConfigured) {
   buttonText.textContent = 'Conectar wallet para intercambiar';
@@ -47,92 +47,65 @@ function showMessage(type, title, detail, explorerUrl = '') {
   statusLink.href = explorerUrl || '#';
 }
 function showError(message) { showMessage('error', 'No se pudo completar', message); }
-function clearError() { statusMessage.hidden = true; statusMessage.className = 'status-message'; statusTitle.textContent = ''; statusDetail.textContent = ''; statusLink.hidden = true; statusLink.href = '#'; }
-function showSuccess(message, signature) { showMessage('success', signature ? 'Intercambio confirmado' : 'Operación completada', message, signature ? 'https://solscan.io/tx/' + signature : ''); }
+function clearError() {
+  statusMessage.hidden = true;
+  statusMessage.className = 'status-message';
+  statusTitle.textContent = '';
+  statusDetail.textContent = '';
+  statusLink.hidden = true;
+  statusLink.href = '#';
+}
+function showSuccess(message, signature) {
+  showMessage('success', signature ? 'Intercambio confirmado' : 'Operación completada', message,
+    signature ? 'https://solscan.io/tx/' + signature : '');
+}
 function formatNumber(value, digits = 6) { return Number(value).toLocaleString('es-ES', { maximumFractionDigits: digits }); }
 function isConnected() { return Boolean(publicKey); }
 function getProvider() { return window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null); }
 function shortAddress(value) { return value.slice(0, 4) + '…' + value.slice(-4); }
 
-/**
- * Refresh the transaction blockhash from the same RPC used to submit and confirm.
- * These API-built transactions are unsigned until the wallet signs them, so the
- * message can be refreshed before signing. Refuse to mutate a transaction that
- * already contains a non-zero signature, since that would invalidate it.
- */
-async function refreshTransactionBlockhash(transaction) {
-  const hasExistingSignature = transaction.signatures.some((signature) =>
-    signature.some((byte) => byte !== 0)
-  );
-  if (hasExistingSignature) {
-    throw new Error('La transacción ya contiene firmas; solicita una transacción nueva antes de continuar.');
-  }
-
-  const latest = await connection.getLatestBlockhash(COMMITMENT);
-  transaction.message.recentBlockhash = latest.blockhash;
-  return latest;
-}
-
-async function sendAndConfirmTransaction(transaction) {
-  const latestBlockhash = await refreshTransactionBlockhash(transaction);
-  const signed = await provider.signTransaction(transaction);
-  buttonText.textContent = 'Enviando a Solana…';
-  const signature = await connection.sendRawTransaction(signed.serialize(), {
-    maxRetries: 3,
-    skipPreflight: false,
-    preflightCommitment: COMMITMENT
-  });
-
-  const confirmation = await connection.confirmTransaction({
-    signature,
-    blockhash: latestBlockhash.blockhash,
-    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight
-  }, COMMITMENT);
-  if (confirmation.value.err) {
-    throw new Error('Solana rechazó la transacción: ' + JSON.stringify(confirmation.value.err));
-  }
-  return signature;
-}
-
-function getTransactionErrorMessage(error) {
-  if (error?.name === 'SendTransactionError' && typeof error.getLogs === 'function') {
-    return error.getLogs().then((logs) => {
-      const details = Array.isArray(logs) && logs.length ? logs.join('\n') : error.message;
-      return 'La red no pudo procesar la operación. ' + details;
-    }).catch(() => error.message || 'No se pudo completar el intercambio.');
-  }
-  return Promise.resolve(error?.message || 'No se pudo completar el intercambio.');
+function refreshButton() {
+  if (!mintConfigured) return;
+  const connected = isConnected();
+  swapButton.disabled = swapInProgress || !(connected && latestQuote);
+  buttonText.textContent = swapInProgress ? 'Procesando operación…' : connected
+    ? (latestQuote ? 'Intercambiar SOL por LCN' : 'Introduce una cantidad')
+    : 'Conectar wallet para intercambiar';
 }
 
 async function getPumpfunTokenStatus() {
   const url = new URL(PUMPPORTAL_ACTIVITY_API);
   url.searchParams.set('mint', LCN_MINT);
   const response = await fetch(url);
-  if (!response.ok) throw new Error('No se pudo consultar el estado de Pump.fun.');
+  if (!response.ok) throw new Error('No se pudo verificar el estado del token en Pump.fun. Inténtalo de nuevo.');
   const data = await response.json();
   const token = Array.isArray(data) ? data[0] : data;
-  return token ? token.complete === true : false;
+  if (!token || typeof token.complete !== 'boolean') {
+    throw new Error('Pump.fun no devolvió un estado de curva válido. No se inició ningún intercambio.');
+  }
+  return token.complete;
 }
 
 walletButton.addEventListener('click', async () => {
   clearError();
+  if (swapInProgress) return;
   if (publicKey) {
     try { await provider.disconnect(); } catch {}
     publicKey = null;
+    latestQuote = null;
     walletLabel.textContent = 'Conectar wallet';
     $('balance').textContent = 'Conecta tu wallet para ver saldo';
     tokenBalanceLabel.textContent = 'Saldo LCN: —';
-    latestQuote = null;
     refreshButton();
     return;
   }
   provider = getProvider();
-  if (!provider) { showError('No se detectó ninguna wallet de Solana. Instala Phantom o Solflare.'); return; }
+  if (!provider) { showError('No se detectó una wallet compatible de Solana. Instala Phantom.'); return; }
   try {
     const response = await provider.connect();
     publicKey = response.publicKey;
     walletLabel.textContent = shortAddress(publicKey.toString());
-    networkLabel.textContent = 'Solana';
+    networkLabel.textContent = 'Solana Mainnet';
     await loadBalance();
     refreshButton();
     updateQuote();
@@ -141,26 +114,26 @@ walletButton.addEventListener('click', async () => {
 
 async function loadBalance() {
   if (!publicKey) return;
+  const owner = publicKey;
   try {
-    const balance = await connection.getBalance(publicKey);
+    const balance = await connection.getBalance(owner, COMMITMENT);
+    if (!publicKey?.equals(owner)) return;
     solBalance = balance / 1e9;
     $('balance').textContent = solBalance.toFixed(4) + ' SOL';
   } catch {
-    solBalance = 0;
-    $('balance').textContent = 'Saldo no disponible';
+    if (publicKey?.equals(owner)) {
+      solBalance = 0;
+      $('balance').textContent = 'Saldo no disponible';
+    }
   }
   try {
-    const tokenAccounts = await connection.getParsedTokenAccountsByOwner(publicKey, { mint: new PublicKey(LCN_MINT) });
+    const tokenAccounts = await connection.getParsedTokenAccountsByOwner(owner, { mint: new PublicKey(LCN_MINT) }, COMMITMENT);
+    if (!publicKey?.equals(owner)) return;
     const amount = tokenAccounts.value.reduce((sum, account) => sum + Number(account.account.data.parsed.info.tokenAmount.uiAmount || 0), 0);
     tokenBalanceLabel.textContent = formatNumber(amount) + ' LCN';
-  } catch { tokenBalanceLabel.textContent = 'Saldo LCN: —'; }
-}
-
-function refreshButton() {
-  if (!mintConfigured) return;
-  const connected = isConnected();
-  swapButton.disabled = !(connected && latestQuote);
-  buttonText.textContent = connected ? (latestQuote ? 'Intercambiar SOL por LCN' : 'Introduce una cantidad') : 'Conectar wallet para intercambiar';
+  } catch {
+    if (publicKey?.equals(owner)) tokenBalanceLabel.textContent = 'Saldo LCN: —';
+  }
 }
 
 amountInput.addEventListener('input', () => {
@@ -176,27 +149,14 @@ amountInput.addEventListener('input', () => {
 
 async function loadDecimals() {
   if (decimals !== null) return decimals;
-  const account = await connection.getAccountInfo(new PublicKey(LCN_MINT));
+  const account = await connection.getAccountInfo(new PublicKey(LCN_MINT), COMMITMENT);
   if (!account || account.data.length < 45) throw new Error('No se pudo verificar el mint de LCN en Solana.');
   decimals = account.data[44];
   return decimals;
 }
 
-async function getPumpfunQuote(amountLamports) {
-  const decimalsOut = await loadDecimals();
-  const response = await fetch(`https://pump.fun/coin/${LCN_MINT}`);
-  if (!response.ok) throw new Error('Pump.fun no pudo verificar la curva de LCN.');
-
-  return {
-    provider: 'pumpfun',
-    inputMint: SOL_MINT,
-    outputMint: LCN_MINT,
-    amount: String(amountLamports),
-    decimalsOut
-  };
-}
-
 async function updateQuote() {
+  const requestId = ++quoteRequestId;
   if (!mintConfigured) return;
   const amount = Number(amountInput.value);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -211,18 +171,18 @@ async function updateQuote() {
     const amountLamports = Math.floor(amount * 1e9);
     if (!Number.isSafeInteger(amountLamports) || amountLamports < 1) throw new Error('Introduce una cantidad válida de SOL.');
 
-    let graduated;
-    try {
-      graduated = await getPumpfunTokenStatus();
-    } catch {
-      graduated = false;
-    }
+    // Fail closed on status-service errors. Treating an unknown state as an
+    // active Pump.fun curve can route trades incorrectly after graduation.
+    const graduated = await getPumpfunTokenStatus();
+    if (requestId !== quoteRequestId) return;
 
     if (!graduated) {
-      latestQuote = await getPumpfunQuote(amountLamports);
+      // PumpPortal builds a fresh unsigned transaction at swap time; this is a
+      // route indication, not a price quote.
+      latestQuote = { provider: 'pumpfun', amountLamports, requestedSol: amount };
       routeLabel.textContent = 'Ruta Pump.fun';
       $('outputAmount').textContent = 'Consulta Pump.fun';
-      $('quoteMessage').textContent = 'Ruta Pump.fun disponible';
+      $('quoteMessage').textContent = 'Ruta Pump.fun disponible · precio al confirmar';
       refreshButton();
       return;
     }
@@ -234,11 +194,13 @@ async function updateQuote() {
     if (!response.ok) throw new Error('Jupiter no pudo encontrar una ruta para esta operación.');
     const quote = await response.json();
     if (!quote.outAmount) throw new Error('No hay una ruta disponible para esta cantidad.');
-    latestQuote = { ...quote, provider: 'jupiter' };
+    if (requestId !== quoteRequestId) return;
+    latestQuote = { ...quote, provider: 'jupiter', requestedSol: amount };
     $('outputAmount').textContent = (Number(quote.outAmount) / 10 ** decimalsOut).toLocaleString('es-ES', { maximumFractionDigits: 6 });
     $('quoteMessage').textContent = 'Cotización estimada · puede variar';
     refreshButton();
   } catch (error) {
+    if (requestId !== quoteRequestId) return;
     latestQuote = null;
     $('quoteMessage').textContent = 'No se pudo obtener cotización';
     showError(error?.message || 'Error al consultar la ruta.');
@@ -246,74 +208,149 @@ async function updateQuote() {
   }
 }
 
-swapButton.addEventListener('click', async () => {
-  if (!isConnected() || !latestQuote || !mintConfigured) return;
+function hasNonZeroSignature(transaction) {
+  return transaction.signatures.some((signature) => signature.some((byte) => byte !== 0));
+}
+
+async function signSendAndConfirm(transaction, expectedOwner) {
+  if (hasNonZeroSignature(transaction)) {
+    throw new Error('El proveedor devolvió una transacción parcialmente firmada. Por seguridad, solicita una nueva.');
+  }
+  const accountKeys = transaction.message.staticAccountKeys;
+  if (!accountKeys?.[0]?.equals(expectedOwner)) {
+    throw new Error('La transacción no corresponde a la wallet conectada. No se envió.');
+  }
+
+  // Fetch the blockhash and context slot from the exact Connection used below
+  // for preflight, submission and confirmation. A refreshed blockhash is safe
+  // here because the provider transaction is unsigned; the wallet signs after it.
+  const latest = await connection.getLatestBlockhashAndContext(COMMITMENT);
+  transaction.message.recentBlockhash = latest.value.blockhash;
+  const signed = await provider.signTransaction(transaction);
+  if (!publicKey?.equals(expectedOwner)) throw new Error('La wallet cambió durante la firma. No se envió la transacción.');
+  if (signed.message.recentBlockhash !== latest.value.blockhash) {
+    throw new Error('La wallet modificó el blockhash firmado. Solicita una nueva transacción.');
+  }
+
+  const signature = await connection.sendRawTransaction(signed.serialize(), {
+    maxRetries: 3,
+    skipPreflight: false,
+    preflightCommitment: COMMITMENT,
+    minContextSlot: latest.context.slot
+  });
+  const result = await connection.confirmTransaction({
+    signature,
+    blockhash: latest.value.blockhash,
+    lastValidBlockHeight: latest.value.lastValidBlockHeight
+  }, COMMITMENT);
+  if (result.value.err) throw new Error('La transacción fue incluida pero falló en Solana: ' + JSON.stringify(result.value.err));
+  return signature;
+}
+
+async function getTransactionErrorMessage(error) {
+  let logs = null;
+  if (typeof error?.getLogs === 'function') {
+    try { logs = await error.getLogs(connection); } catch {}
+  }
+  const details = Array.isArray(logs) && logs.length ? logs.slice(-8).join('\n') : '';
+  const raw = [error?.message, details].filter(Boolean).join('\n');
+  if (/blockhash not found|block height exceeded|expired/i.test(raw)) {
+    return 'El blockhash de la transacción expiró o el RPC no lo reconoce. No se confirmó el intercambio. Vuelve a solicitar la operación e inténtalo otra vez.';
+  }
+  if (/insufficient funds/i.test(raw)) return 'Saldo insuficiente para el importe y las comisiones de red.';
+  return details ? 'La red rechazó la transacción:\n' + details : (error?.message || 'No se pudo completar el intercambio.');
+}
+
+async function executeSwap() {
+  if (!isConnected() || !latestQuote || !mintConfigured || swapInProgress) return;
   clearError();
-  if (!publicKey) return;
-
+  const owner = publicKey;
+  const quote = latestQuote;
   const solInput = Number(amountInput.value);
+  if (!Number.isFinite(solInput) || solInput <= 0) throw new Error('Introduce una cantidad válida de SOL.');
+  if (quote.requestedSol !== solInput) throw new Error('La cantidad cambió. Espera a que se actualice la cotización.');
+  if (solInput > solBalance) throw new Error('Saldo insuficiente. Tu saldo disponible es ' + solBalance.toFixed(4) + ' SOL.');
+  if (solInput > solBalance - 0.001) throw new Error('Saldo insuficiente para cubrir las comisiones de red. Deja un margen de al menos 0.001 SOL.');
 
-  if (!Number.isFinite(solInput) || solInput <= 0) { showError('Introduce una cantidad válida de SOL.'); return; }
-  if (solInput > solBalance) { showError('Saldo insuficiente. Tu saldo disponible es ' + solBalance.toFixed(4) + ' SOL.'); return; }
-  if (solInput > solBalance - 0.001) { showError('Saldo insuficiente para cubrir las comisiones de red. Deja un margen de al menos 0.001 SOL.'); return; }
-
-  swapButton.disabled = true;
-  buttonText.textContent = 'Preparando operación…';
+  swapInProgress = true;
+  refreshButton();
   try {
-    let payload;
-
-    if (latestQuote.provider === 'pumpfun') {
+    let transaction;
+    if (quote.provider === 'pumpfun') {
+      // Check the route again immediately before building the real transaction.
+      if (await getPumpfunTokenStatus()) {
+        latestQuote = null;
+        await updateQuote();
+        throw new Error('El token cambió de ruta a Jupiter. Se actualizó la cotización; confirma de nuevo.');
+      }
+      buttonText.textContent = 'Preparando operación…';
       const response = await fetch(PUMPPORTAL_TRADE_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          publicKey: publicKey.toString(),
-          action: 'buy',
-          mint: LCN_MINT,
-          denominatedInSol: 'true',
-          amount: solInput,
-          slippage: 1,
-          priorityFee: 0.0005,
-          pool: 'pump'
+          publicKey: owner.toString(), action: 'buy', mint: LCN_MINT,
+          denominatedInSol: 'true', amount: solInput, slippage: 1,
+          priorityFee: 0.0005, pool: 'pump'
         })
       });
-      if (!response.ok) throw new Error('PumpPortal no pudo preparar el intercambio.');
-      payload = await response.arrayBuffer();
-      const transaction = VersionedTransaction.deserialize(new Uint8Array(payload));
-      const signature = await sendAndConfirmTransaction(transaction);
-      $('quoteMessage').textContent = 'Intercambio confirmado';
-      showSuccess('La operación por Pump.fun se confirmó en Solana.', signature);
-      await loadBalance();
-      latestQuote = null;
-      $('outputAmount').textContent = '0.00';
-      amountInput.value = '';
-      return;
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error('PumpPortal no pudo preparar el intercambio.' + (detail ? ' ' + detail.slice(0, 300) : ''));
+      }
+      transaction = VersionedTransaction.deserialize(new Uint8Array(await response.arrayBuffer()));
+    } else if (quote.provider === 'jupiter') {
+      // Re-check graduation to avoid sending a quote from a now-stale route.
+      if (!(await getPumpfunTokenStatus())) {
+        latestQuote = null;
+        await updateQuote();
+        throw new Error('La ruta del token cambió a Pump.fun. Se actualizó la cotización; confirma de nuevo.');
+      }
+      buttonText.textContent = 'Preparando operación…';
+      const response = await fetch('https://lite-api.jup.ag/swap/v1/swap', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quoteResponse: quote, userPublicKey: owner.toString(), wrapAndUnwrapSol: true })
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error('Jupiter no pudo preparar el intercambio.' + (detail ? ' ' + detail.slice(0, 300) : ''));
+      }
+      const payload = await response.json();
+      if (!payload.swapTransaction) throw new Error('Jupiter no devolvió una transacción para firmar.');
+      transaction = VersionedTransaction.deserialize(Uint8Array.from(atob(payload.swapTransaction), (c) => c.charCodeAt(0)));
+    } else {
+      throw new Error('No se reconoce la ruta de intercambio. Actualiza la cotización.');
     }
 
-    const response = await fetch('https://lite-api.jup.ag/swap/v1/swap', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ quoteResponse: latestQuote, userPublicKey: publicKey.toString(), wrapAndUnwrapSol: true })
-    });
-    if (!response.ok) throw new Error('Jupiter no pudo preparar el intercambio.');
-    payload = await response.json();
-    const transaction = VersionedTransaction.deserialize(Uint8Array.from(atob(payload.swapTransaction), c => c.charCodeAt(0)));
-    const signature = await sendAndConfirmTransaction(transaction);
+    buttonText.textContent = 'Revisa y firma en tu wallet…';
+    const signature = await signSendAndConfirm(transaction, owner);
     $('quoteMessage').textContent = 'Intercambio confirmado';
-    showSuccess('La operación se confirmó en la red de Solana.', signature);
-    await loadBalance();
+    showSuccess('La operación se confirmó en Solana.', signature);
     latestQuote = null;
     $('outputAmount').textContent = '0.00';
     amountInput.value = '';
+    await loadBalance();
   } catch (error) {
     showError(await getTransactionErrorMessage(error));
-  } finally { refreshButton(); }
-});
+  } finally {
+    swapInProgress = false;
+    refreshButton();
+  }
+}
+
+swapButton.addEventListener('click', executeSwap);
 
 if (window.solana?.isPhantom || window.phantom?.solana) {
   provider = getProvider();
   provider.on?.('accountChanged', (key) => {
     publicKey = key || null;
+    latestQuote = null;
     walletLabel.textContent = publicKey ? shortAddress(publicKey.toString()) : 'Conectar wallet';
-    loadBalance(); refreshButton();
+    if (publicKey) loadBalance();
+    else {
+      solBalance = 0;
+      $('balance').textContent = 'Conecta tu wallet para ver saldo';
+      tokenBalanceLabel.textContent = 'Saldo LCN: —';
+    }
+    refreshButton();
   });
 }
