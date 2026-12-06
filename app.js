@@ -5,7 +5,8 @@ const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const RPC = 'https://solana-rpc.publicnode.com';
 const PUMPPORTAL_TRADE_API = 'https://pumpportal.fun/api/trade-local';
 const PUMPPORTAL_ACTIVITY_API = 'https://pumpportal.fun/api/data/coins';
-const connection = new Connection(RPC, 'confirmed');
+const COMMITMENT = 'confirmed';
+const connection = new Connection(RPC, COMMITMENT);
 const $ = (id) => document.getElementById(id);
 const amountInput = $('amount');
 const walletButton = $('walletButton');
@@ -39,7 +40,7 @@ if (mintConfigured) {
 function showMessage(type, title, detail, explorerUrl = '') {
   statusMessage.hidden = false;
   statusMessage.className = 'status-message visible ' + type;
-  statusIcon.textContent = type === 'success' ? '✓' : '!' ;
+  statusIcon.textContent = type === 'success' ? '✓' : '!';
   statusTitle.textContent = title;
   statusDetail.textContent = detail;
   statusLink.hidden = !explorerUrl;
@@ -52,6 +53,56 @@ function formatNumber(value, digits = 6) { return Number(value).toLocaleString('
 function isConnected() { return Boolean(publicKey); }
 function getProvider() { return window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null); }
 function shortAddress(value) { return value.slice(0, 4) + '…' + value.slice(-4); }
+
+/**
+ * Refresh the transaction blockhash from the same RPC used to submit and confirm.
+ * These API-built transactions are unsigned until the wallet signs them, so the
+ * message can be refreshed before signing. Refuse to mutate a transaction that
+ * already contains a non-zero signature, since that would invalidate it.
+ */
+async function refreshTransactionBlockhash(transaction) {
+  const hasExistingSignature = transaction.signatures.some((signature) =>
+    signature.some((byte) => byte !== 0)
+  );
+  if (hasExistingSignature) {
+    throw new Error('La transacción ya contiene firmas; solicita una transacción nueva antes de continuar.');
+  }
+
+  const latest = await connection.getLatestBlockhash(COMMITMENT);
+  transaction.message.recentBlockhash = latest.blockhash;
+  return latest;
+}
+
+async function sendAndConfirmTransaction(transaction) {
+  const latestBlockhash = await refreshTransactionBlockhash(transaction);
+  const signed = await provider.signTransaction(transaction);
+  buttonText.textContent = 'Enviando a Solana…';
+  const signature = await connection.sendRawTransaction(signed.serialize(), {
+    maxRetries: 3,
+    skipPreflight: false,
+    preflightCommitment: COMMITMENT
+  });
+
+  const confirmation = await connection.confirmTransaction({
+    signature,
+    blockhash: latestBlockhash.blockhash,
+    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight
+  }, COMMITMENT);
+  if (confirmation.value.err) {
+    throw new Error('Solana rechazó la transacción: ' + JSON.stringify(confirmation.value.err));
+  }
+  return signature;
+}
+
+function getTransactionErrorMessage(error) {
+  if (error?.name === 'SendTransactionError' && typeof error.getLogs === 'function') {
+    return error.getLogs().then((logs) => {
+      const details = Array.isArray(logs) && logs.length ? logs.join('\n') : error.message;
+      return 'La red no pudo procesar la operación. ' + details;
+    }).catch(() => error.message || 'No se pudo completar el intercambio.');
+  }
+  return Promise.resolve(error?.message || 'No se pudo completar el intercambio.');
+}
 
 async function getPumpfunTokenStatus() {
   const url = new URL(PUMPPORTAL_ACTIVITY_API);
@@ -212,7 +263,6 @@ swapButton.addEventListener('click', async () => {
     let payload;
 
     if (latestQuote.provider === 'pumpfun') {
-      const amountSol = solInput;
       const response = await fetch(PUMPPORTAL_TRADE_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -221,7 +271,7 @@ swapButton.addEventListener('click', async () => {
           action: 'buy',
           mint: LCN_MINT,
           denominatedInSol: 'true',
-          amount: amountSol,
+          amount: solInput,
           slippage: 1,
           priorityFee: 0.0005,
           pool: 'pump'
@@ -230,10 +280,7 @@ swapButton.addEventListener('click', async () => {
       if (!response.ok) throw new Error('PumpPortal no pudo preparar el intercambio.');
       payload = await response.arrayBuffer();
       const transaction = VersionedTransaction.deserialize(new Uint8Array(payload));
-      const signed = await provider.signTransaction(transaction);
-      buttonText.textContent = 'Enviando a Solana…';
-      const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 2, skipPreflight: false });
-      await connection.confirmTransaction(signature, 'confirmed');
+      const signature = await sendAndConfirmTransaction(transaction);
       $('quoteMessage').textContent = 'Intercambio confirmado';
       showSuccess('La operación por Pump.fun se confirmó en Solana.', signature);
       await loadBalance();
@@ -250,10 +297,7 @@ swapButton.addEventListener('click', async () => {
     if (!response.ok) throw new Error('Jupiter no pudo preparar el intercambio.');
     payload = await response.json();
     const transaction = VersionedTransaction.deserialize(Uint8Array.from(atob(payload.swapTransaction), c => c.charCodeAt(0)));
-    const signed = await provider.signTransaction(transaction);
-    buttonText.textContent = 'Enviando a Solana…';
-    const signature = await connection.sendRawTransaction(signed.serialize(), { maxRetries: 2, skipPreflight: false });
-    await connection.confirmTransaction(signature, 'confirmed');
+    const signature = await sendAndConfirmTransaction(transaction);
     $('quoteMessage').textContent = 'Intercambio confirmado';
     showSuccess('La operación se confirmó en la red de Solana.', signature);
     await loadBalance();
@@ -261,7 +305,7 @@ swapButton.addEventListener('click', async () => {
     $('outputAmount').textContent = '0.00';
     amountInput.value = '';
   } catch (error) {
-    showError(error?.message || 'No se pudo completar el intercambio.');
+    showError(await getTransactionErrorMessage(error));
   } finally { refreshButton(); }
 });
 
