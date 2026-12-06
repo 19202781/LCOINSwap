@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#f7f9ff" />
+  <meta name="description" content="Intercambia SOL por LCOIN de forma directa desde tu wallet de Solana." />
+  <title>LcoinSwap</title>
+  <!-- Favicon -->
+  <link rel="icon" type="image/jpeg" href="logo.jpg" />
+  
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="light-theme.css" />
+  <link rel="stylesheet" href="ui-status.css" />
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
+  
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="LcoinSwap inicio">
+      <!-- Logo Real en lugar del emoji -->
+      <img src="logo.jpg" alt="LCOIN Logo" class="brand-mark" style="object-fit: cover; padding: 0;" />
+      <span>LCOIN<span class="brand-light">SWAP</span></span>
+    </a>
+    <div class="network-pill" id="networkPill">
+      <span class="live-dot"></span>
+      <span id="networkLabel">Solana</span>
+    </div>
+    <button class="wallet-button" id="walletButton">
+      <span class="wallet-icon">↗</span>
+      <span id="walletLabel">Conectar wallet</span>
+    </button>
+  </header>
+
+  <main>
+    <section class="swap-wrap" aria-label="Intercambio de tokens">
+      <div class="eyebrow"><span class="sparkle">✦</span> INTERCAMBIO EN SOLANA</div>
+      
+      <h1>Intercambia SOL por LCOIN</h1>
+      
+      <p class="intro">Conecta tu wallet de Solana para intercambiar de forma segura.</p>
+      
+      <div class="liquidity-warning" role="note">
+        <span class="warning-icon">!</span>
+        <span><strong>Aviso:</strong> Liquidez inicial baja. Se recomienda operar con montos pequeños para evitar alto slippage.</span>
+      </div>
+
+      <div class="swap-card">
+        <div class="card-heading">
+          <span>Intercambiar</span>
+          <span class="route-tag">
+            <span class="route-dot"></span>
+            <span id="routeLabel">Ruta Jupiter</span>
+          </span>
+        </div>
+        
+        <div class="token-panel">
+          <label for="amount">Pagas</label>
+          <div class="token-line">
+            <input id="amount" type="number" min="0" step="any" placeholder="0.00" inputmode="decimal" autocomplete="off" />
+            <div class="token-choice">
+              <span class="sol-mark">◎</span>
+              <span>SOL</span>
+              <span class="chevron">⌄</span>
+            </div>
+          </div>
+          <div class="panel-bottom">
+            <span id="balance">Conecta tu wallet para ver saldo</span>
+            <span id="demoTokenBalance">Saldo LCN: —</span>
+          </div>
+        </div>
+
+        <div class="swap-arrow" aria-hidden="true"><span>↓</span></div>
+
+        <div class="token-panel receive-panel">
+          <label>Recibes</label>
+          <div class="token-line output-line">
+            <div class="output-amount" id="outputAmount">0.00</div>
+            <div class="token-choice">
+              <span class="lcn-mark">L</span>
+              <span>LCN</span>
+            </div>
+          </div>
+          <div class="panel-bottom">
+            <span id="quoteMessage">La cotización aparecerá aquí</span>
+            <span id="quoteTimer"></span>
+          </div>
+        </div>
+
+        <div class="details" id="details">
+          <span>Comisión de plataforma</span>
+          <span>0%</span>
+        </div>
+
+        <button class="swap-button" id="swapButton" disabled>
+          <span id="swapButtonText">Conectar wallet para intercambiar</span>
+          <span class="button-arrow">↗</span>
+        </button>
+
+        <div class="status-message" id="statusMessage" role="status" aria-live="polite" hidden>
+          <span class="status-icon" id="statusIcon"></span>
+          <div class="status-copy">
+            <strong id="statusTitle"></strong>
+            <p id="statusDetail"></p>
+            <a id="statusLink" target="_blank" rel="noopener noreferrer" hidden>Ver transacción en Solscan ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="trust-line">
+        <span class="shield">◇</span> Tu wallet firma cada operación 
+        <span class="trust-separator">·</span> 
+        Nunca custodiamos tus fondos
+      </div>
+
+      <a class="contract-link" href="https://solscan.io/token/BFUu1ZkJRHLXw5QVSugjhegxEtnWJUMfkpS6rWX5pump" target="_blank" rel="noopener noreferrer">
+        <span class="contract-icon">◎</span> Verificar contrato en Solscan <span class="contract-arrow">↗</span>
+      </a>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-tech">
+      <span class="footer-mark">◎</span> Construido sobre Solana 
+      <span class="footer-dot">·</span> 
+      Cotizaciones por Jupiter
+    </div>
+    <p class="legal-copy">
+      LCOINSWAP es una interfaz no custodial. No gestionamos tus fondos. Operar con criptomonedas conlleva riesgos. Haz tu propia investigación (DYOR).
+    </p>
+  </footer>
+</body>
+</html>
